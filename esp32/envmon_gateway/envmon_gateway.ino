@@ -39,28 +39,73 @@ bool timeSynced = false;
 bool ntpStarted = false;
 unsigned long ntpStartMs = 0;
 
+wl_status_t lastWifiStatus = WL_IDLE_STATUS;
+unsigned long lastStatLog = 0;
+
+const char *resetReasonStr(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_EXT:       return "EXTERNAL";
+    case ESP_RST_SW:        return "SOFTWARE";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT";
+    case ESP_RST_SDIO:      return "SDIO";
+    case ESP_RST_USB:       return "USB";
+    case ESP_RST_JTAG:      return "JTAG";
+    default:                return "OTHER";
+  }
+}
+
+// A failed association can leave the station stuck in "connecting" forever;
+// begin() then refuses to run ("sta is connecting, cannot set config").
+// Tear the radio down completely before a retry.
+void hardResetRadio() {
+  WiFi.disconnect(true, true);
+  WiFi.mode(WIFI_OFF);
+  delay(500);
+  WiFi.mode(WIFI_STA);
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
+}
+
+// iPhone hotspots often refuse a cold, unscanned association. Scanning first
+// tells the radio the AP's channel and makes the handshake reliable.
+void beginAssociation() {
+  String target = WIFI_SSID;
+  int n = WiFi.scanNetworks();
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i).equalsIgnoreCase(WIFI_SSID)) {
+      target = WiFi.SSID(i);
+      break;
+    }
+  }
+  WiFi.scanDelete();
+
+  Serial.printf("[wifi] begin \"%s\" (status=%d)\n", target.c_str(), (int)WiFi.status());
+  WiFi.begin(target.c_str(), WIFI_PASS);
+  wifiAttempting = true;
+  wifiAttemptStart = millis();
+}
+
 bool ensureWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     wifiAttempting = false;
     return true;
   }
 
-  // Start one association and give it time; restarting every few seconds
-  // aborts the attempt before the AP can complete the handshake.
   if (!wifiAttempting) {
-    Serial.printf("[wifi] connecting... (status=%d)\n", (int)WiFi.status());
-    WiFi.disconnect();
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-    wifiAttempting = true;
-    wifiAttemptStart = millis();
+    beginAssociation();
     return false;
   }
 
   if (millis() - wifiAttemptStart > 30000) {
     Serial.printf("[wifi] retry (status=%d)\n", (int)WiFi.status());
-    WiFi.disconnect();
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-    wifiAttemptStart = millis();
+    hardResetRadio();
+    beginAssociation();
   }
   return false;
 }
@@ -250,10 +295,14 @@ void handleUnoLine(const String &line) {
     return;
   }
 
+  if (doc["t"].isNull() || doc["h"].isNull()) {
+    Serial.printf("[uno] missing t/h: %s\n", line.c_str());
+    return;
+  }
+
   float t = doc["t"].as<float>();
   float h = doc["h"].as<float>();
   int s = doc["s"] | 0;
-  if (isnan(t) || isnan(h)) return;
 
   time_t now = time(nullptr);
   bool haveTime = timeSynced && now > 1700000000;
@@ -288,17 +337,27 @@ void updateLed() {
 
 void setup() {
   Serial.begin(115200);
-  delay(200);
+  delay(2500);  // let the USB CDC monitor attach before boot logs
+  Serial.printf("[boot] reset=%s\n", resetReasonStr(esp_reset_reason()));
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
 
+  UnoSerial.setRxBufferSize(1024);  // survive a few seconds of WiFi scan
   UnoSerial.begin(9600, SERIAL_8N1, PIN_RX2, PIN_TX2);
 
-  if (!LittleFS.begin(true)) {
-    Serial.println("[fs] LittleFS mount failed");
+  bool fsOk = LittleFS.begin(true);
+  Serial.printf("[fs] mount=%d total=%u used=%u\n", fsOk,
+                (unsigned)LittleFS.totalBytes(), (unsigned)LittleFS.usedBytes());
+  {
+    File f = LittleFS.open(BUFFER_FILE, "r");
+    Serial.printf("[fs] pending=%u bytes\n", f ? (unsigned)f.size() : 0u);
+    if (f) f.close();
   }
 
   WiFi.mode(WIFI_STA);
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);  // hotspot links are more stable without modem sleep
   Serial.println("[boot] envmon gateway");
   ensureWiFi();
   Serial.println("[boot] ready");
@@ -308,6 +367,20 @@ void loop() {
   ensureWiFi();
   updateTime();
   updateLed();
+
+  wl_status_t st = WiFi.status();
+  if (st != lastWifiStatus) {
+    Serial.printf("[wifi] status %d -> %d (up=%lus)\n",
+                  (int)lastWifiStatus, (int)st, millis() / 1000);
+    lastWifiStatus = st;
+  }
+  if (millis() - lastStatLog > 10000) {
+    lastStatLog = millis();
+    Serial.printf("[stat] up=%lus heap=%u min=%u wifi=%d rssi=%d\n",
+                  millis() / 1000, (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMinFreeHeap(), (int)st,
+                  st == WL_CONNECTED ? WiFi.RSSI() : 0);
+  }
 
   static String line;
   while (UnoSerial.available()) {

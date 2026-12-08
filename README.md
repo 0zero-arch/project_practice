@@ -23,7 +23,8 @@ ESP32 网关，经 WiFi 上传到云服务器，在网页端实时展示并支�
 ## 目录结构
 
 ```text
-├── mvp/                     # Uno 主程序：采集、阈值、RGB、蜂鸣器
+├── mvp/                     # Uno 单板 MVP：采集、阈值、RGB、蜂鸣器（仅 USB CSV）
+├── uno_node/                # Uno 正式固件：MVP 逻辑 + JSON 发送给 ESP32
 ├── esp32/
 │   ├── envmon_gateway/      # ESP32 网关固件（串口收数 → 上传 + 缓存）
 │   └── wifi_learning/       # WiFi 分步实验 w01~w04（扫描/连接/NTP/POST）
@@ -86,8 +87,8 @@ arduino-cli upload  -p COM3 --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=1
 Uno：
 
 ```bash
-arduino-cli compile --fqbn arduino:avr:uno mvp
-arduino-cli upload  -p COM4 --fqbn arduino:avr:uno mvp
+arduino-cli compile --fqbn arduino:avr:uno uno_node
+arduino-cli upload  -p COM4 --fqbn arduino:avr:uno uno_node
 ```
 
 ### 4. 先测链路再上业务
@@ -103,7 +104,7 @@ Uno → ESP32，9600 8N1，单行 JSON：
 {"ms":12000,"t":25.8,"h":49.0,"s":0}
 ```
 
-`s`：0 正常 / 1 报警（阈值迟滞）。ESP32 → 服务器时补充 `device_id`、`ts`。
+`s`：0 正常 / 1 警告 / 2 报警（阈值迟滞）。ESP32 → 服务器时补充 `device_id`、`ts`。
 
 ## 服务器
 
