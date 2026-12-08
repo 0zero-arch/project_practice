@@ -29,31 +29,126 @@ const char *TEMP_FILE = "/pending.tmp";
 const size_t MAX_BUFFER_LINES = 2000;
 const int FLUSH_BATCH = 20;
 
-unsigned long lastWifiTry = 0;
+bool wifiAttempting = false;
+unsigned long wifiAttemptStart = 0;
 unsigned long lastFlush = 0;
 unsigned long lastBlink = 0;
 bool ledOn = false;
 
+bool timeSynced = false;
+bool ntpStarted = false;
+unsigned long ntpStartMs = 0;
+
 bool ensureWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return true;
-  if (millis() - lastWifiTry < 10000) return false;
-  lastWifiTry = millis();
-  Serial.println("[wifi] connecting...");
-  WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiAttempting = false;
+    return true;
+  }
+
+  // Start one association and give it time; restarting every few seconds
+  // aborts the attempt before the AP can complete the handshake.
+  if (!wifiAttempting) {
+    Serial.printf("[wifi] connecting... (status=%d)\n", (int)WiFi.status());
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    wifiAttempting = true;
+    wifiAttemptStart = millis();
+    return false;
+  }
+
+  if (millis() - wifiAttemptStart > 30000) {
+    Serial.printf("[wifi] retry (status=%d)\n", (int)WiFi.status());
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    wifiAttemptStart = millis();
+  }
   return false;
 }
 
-void syncTime() {
+void startNtp() {
   configTime(8 * 3600, 0, "ntp.aliyun.com", "cn.pool.ntp.org", "pool.ntp.org");
-  time_t now = time(nullptr);
-  int tries = 0;
-  while (now < 1700000000 && tries < 20) {
-    delay(500);
-    now = time(nullptr);
-    tries++;
+  ntpStarted = true;
+  ntpStartMs = millis();
+  Serial.println("[ntp] sync started");
+}
+
+// Give rows buffered before the clock was valid an absolute timestamp.
+// They were stored back-to-back at 1 Hz, so back-fill from "now" keeps order.
+void stampBuffered() {
+  File f = LittleFS.open(BUFFER_FILE, "r");
+  if (!f) return;
+
+  size_t need = 0;
+  long minTs = 0;
+  while (f.available()) {
+    String l = f.readStringUntil('\n');
+    l.trim();
+    if (!l.length()) continue;
+    JsonDocument d;
+    if (deserializeJson(d, l)) continue;
+    if (d["ts"].isNull()) {
+      need++;
+    } else {
+      long v = d["ts"].as<long>();
+      if (minTs == 0 || v < minTs) minTs = v;
+    }
   }
-  Serial.printf("[ntp] epoch=%ld\n", (long)now);
+  f.close();
+  if (!need) return;
+
+  File in = LittleFS.open(BUFFER_FILE, "r");
+  File out = LittleFS.open(TEMP_FILE, "w");
+  if (!in || !out) return;
+
+  long end = (long)time(nullptr);
+  if (minTs > 0 && minTs - 1 < end) end = minTs - 1;
+  long ts = end - (long)need;
+  while (in.available()) {
+    String l = in.readStringUntil('\n');
+    l.trim();
+    if (!l.length()) continue;
+    JsonDocument d;
+    if (deserializeJson(d, l)) {
+      out.println(l);
+      continue;
+    }
+    if (d["ts"].isNull()) {
+      ts++;
+      d["ts"] = ts;
+    }
+    String p;
+    serializeJson(d, p);
+    out.println(p);
+  }
+  in.close();
+  out.close();
+  LittleFS.remove(BUFFER_FILE);
+  LittleFS.rename(TEMP_FILE, BUFFER_FILE);
+  Serial.printf("[buffer] stamped %u rows\n", (unsigned)need);
+}
+
+// Non-blocking: poll the clock; never stalls the Uno UART while waiting.
+void updateTime() {
+  time_t now = time(nullptr);
+  if (now > 1700000000) {
+    if (!timeSynced) {
+      timeSynced = true;
+      Serial.printf("[ntp] epoch=%ld\n", (long)now);
+      stampBuffered();
+    }
+    return;
+  }
+
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!ntpStarted) {
+    startNtp();
+    return;
+  }
+
+  if (millis() - ntpStartMs > 60000) {
+    Serial.println("[ntp] retry");
+    startNtp();
+  }
 }
 
 bool postJson(const String &payload) {
@@ -161,20 +256,21 @@ void handleUnoLine(const String &line) {
   if (isnan(t) || isnan(h)) return;
 
   time_t now = time(nullptr);
+  bool haveTime = timeSynced && now > 1700000000;
+
   JsonDocument out;
   out["device_id"] = DEVICE_ID;
-  if (now > 1700000000) out["ts"] = (long)now;
   out["t"] = t;
   out["h"] = h;
   out["state"] = s;
+  if (haveTime) out["ts"] = (long)now;
 
   String payload;
   serializeJson(out, payload);
 
-  if (!postJson(payload)) {
-    appendLine(payload);
-    Serial.println("[buffer] stored, offline");
-  }
+  if (haveTime && postJson(payload)) return;
+  appendLine(payload);
+  Serial.println("[buffer] stored, offline");
 }
 
 void updateLed() {
@@ -205,12 +301,12 @@ void setup() {
   WiFi.mode(WIFI_STA);
   Serial.println("[boot] envmon gateway");
   ensureWiFi();
-  syncTime();
   Serial.println("[boot] ready");
 }
 
 void loop() {
   ensureWiFi();
+  updateTime();
   updateLed();
 
   static String line;
@@ -225,7 +321,7 @@ void loop() {
     }
   }
 
-  if (WiFi.status() == WL_CONNECTED && millis() - lastFlush > 5000) {
+  if (WiFi.status() == WL_CONNECTED && timeSynced && millis() - lastFlush > 5000) {
     lastFlush = millis();
     flushBuffer();
   }
