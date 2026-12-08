@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能环境监测 · 数据看板</title>
+<script src="static/echarts.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f7fa;
+    --card: #ffffff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --green: #16a34a;
+    --yellow: #d97706;
+    --red: #dc2626;
+    --blue: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 22px; margin: 0; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 13px; border: 1px solid var(--border); background: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+  .dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(22,163,74,.15); }
+  .dot.off { background: var(--red); }
+
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+  .card .label { color: var(--muted); font-size: 13px; }
+  .card .value { font-size: 30px; font-weight: 700; margin: 6px 0 2px; letter-spacing: -0.5px; }
+  .card .value small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+  .card .meta { color: var(--muted); font-size: 12px; }
+
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .badge.s0 { color: var(--green); background: rgba(22,163,74,.1); }
+  .badge.s1 { color: var(--yellow); background: rgba(217,119,6,.1); }
+  .badge.s2 { color: var(--red); background: rgba(220,38,38,.1); }
+
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+  .panel-title { font-size: 15px; font-weight: 650; }
+  .ranges { display: flex; gap: 6px; }
+  .ranges button, .linkbtn {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    padding: 6px 12px; border-radius: 8px; font-size: 13px; cursor: pointer;
+  }
+  .ranges button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .linkbtn { text-decoration: none; display: inline-block; }
+
+  #chart { width: 100%; height: 420px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 16px 0; }
+  .foot { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+
+  @media (max-width: 900px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 560px) { .cards { grid-template-columns: 1fr; } #chart { height: 320px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>智能环境监测 · 数据看板</h1>
+      <div class="sub" id="subtitle">设备 uno-01 · 温湿度实时监测</div>
+    </div>
+    <div class="pill"><span class="dot" id="onlineDot"></span><span id="onlineText">连接中…</span></div>
+  </header>
+
+  <div class="cards">
+    <div class="card">
+      <div class="label">当前温度</div>
+      <div class="value" id="tempNow">--<small>°C</small></div>
+      <div class="meta" id="tempMeta">--</div>
+    </div>
+    <div class="card">
+      <div class="label">当前湿度</div>
+      <div class="value" id="humNow">--<small>%RH</small></div>
+      <div class="meta" id="humMeta">--</div>
+    </div>
+    <div class="card">
+      <div class="label">当前状态</div>
+      <div class="value"><span class="badge s0" id="stateBadge">NORMAL</span></div>
+      <div class="meta" id="stateMeta">--</div>
+    </div>
+    <div class="card">
+      <div class="label">数据完整率</div>
+      <div class="value" id="completeness">--<small>%</small></div>
+      <div class="meta" id="countMeta">--</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-title">温湿度趋势</div>
+      <div class="ranges">
+        <button data-h="1">1 小时</button>
+        <button data-h="6">6 小时</button>
+        <button data-h="24" class="active">24 小时</button>
+        <button data-h="168">7 天</button>
+        <a class="linkbtn" id="exportBtn" href="api/v1/export.csv?hours=24">导出 CSV</a>
+      </div>
+    </div>
+    <div id="chart"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-title">报警记录</div>
+    </div>
+    <div id="alertsWrap">
+      <div class="empty">暂无报警</div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span id="footDevice">设备：uno-01</span>
+    <span id="footUpdate">最后更新：--</span>
+  </div>
+</div>
+
+<script>
+const API = 'api/v1';
+const STATE = {
+  0: { name: 'NORMAL',  cls: 's0' },
+  1: { name: 'WARNING', cls: 's1' },
+  2: { name: 'ALARM',   cls: 's2' },
+};
+let hours = 24;
+let chart = null;
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function fmtFull(ts) {
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+async function getJSON(url) {
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`${url} -> HTTP ${r.status}`);
+  return r.json();
+}
+
+function initChart() {
+  chart = echarts.init(document.getElementById('chart'));
+  window.addEventListener('resize', () => chart && chart.resize());
+  chart.setOption({
+    animation: false,
+    tooltip: { trigger: 'axis', valueFormatter: v => v == null ? '-' : Number(v).toFixed(1) },
+    legend: { data: ['温度', '湿度'], top: 0, right: 0 },
+    grid: { left: 48, right: 52, top: 36, bottom: 56 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8 }],
+    xAxis: {
+      type: 'time',
+      axisLine: { lineStyle: { color: '#d1d5db' } },
+      axisLabel: { color: '#6b7280', formatter: v => fmtTime(v / 1000) },
+      splitLine: { show: false },
+    },
+    yAxis: [
+      { type: 'value', name: '°C', scale: true, axisLabel: { color: '#6b7280' }, splitLine: { lineStyle: { color: '#f0f2f5' } } },
+      { type: 'value', name: '%RH', min: 0, max: 100, axisLabel: { color: '#6b7280' }, splitLine: { show: false } },
+    ],
+    series: [
+      {
+        name: '温度', type: 'line', yAxisIndex: 0, showSymbol: false, smooth: true,
+        lineStyle: { width: 2, color: '#dc2626' }, itemStyle: { color: '#dc2626' },
+        data: [],
+        markLine: {
+          silent: true, symbol: 'none',
+          label: { formatter: '{b}', fontSize: 10 },
+          data: [
+            { yAxis: 30, name: '温度预警 30', lineStyle: { color: '#f59e0b', type: 'dashed' } },
+            { yAxis: 32, name: '温度报警 32', lineStyle: { color: '#dc2626', type: 'dashed' } },
+          ],
+        },
+      },
+      {
+        name: '湿度', type: 'line', yAxisIndex: 1, showSymbol: false, smooth: true,
+        lineStyle: { width: 2, color: '#2563eb' }, itemStyle: { color: '#2563eb' },
+        data: [],
+        markLine: {
+          silent: true, symbol: 'none',
+          label: { formatter: '{b}', fontSize: 10 },
+          data: [
+            { yAxis: 70, name: '湿度预警 70', lineStyle: { color: '#f59e0b', type: 'dotted' } },
+            { yAxis: 80, name: '湿度报警 80', lineStyle: { color: '#2563eb', type: 'dotted' } },
+          ],
+        },
+      },
+    ],
+  });
+}
+
+function renderReadings(points) {
+  if (!chart) initChart();
+  const t = points.map(p => [p.ts * 1000, p.t]);
+  const h = points.map(p => [p.ts * 1000, p.h]);
+  chart.setOption({ series: [{ data: t }, { data: h }] });
+
+  const last = points[points.length - 1];
+  if (last) {
+    const st = STATE[last.state] || STATE[0];
+    document.getElementById('tempNow').innerHTML = `${last.t.toFixed(1)}<small>°C</small>`;
+    document.getElementById('humNow').innerHTML = `${last.h.toFixed(1)}<small>%RH</small>`;
+    const badge = document.getElementById('stateBadge');
+    badge.textContent = st.name;
+    badge.className = `badge ${st.cls}`;
+    document.getElementById('stateMeta').textContent = `更新于 ${fmtFull(last.ts)}`;
+  } else {
+    document.getElementById('tempNow').innerHTML = '--<small>°C</small>';
+    document.getElementById('humNow').innerHTML = '--<small>%RH</small>';
+    document.getElementById('stateBadge').textContent = 'NO DATA';
+    document.getElementById('stateBadge').className = 'badge s0';
+    document.getElementById('stateMeta').textContent = '暂无数据';
+  }
+  document.getElementById('footUpdate').textContent = `最后更新：${new Date().toLocaleTimeString()}`;
+}
+
+function renderStats(s) {
+  const t = s.temp || {}, h = s.hum || {};
+  document.getElementById('tempMeta').textContent =
+    t.avg == null ? '--' : `均 ${t.avg.toFixed(1)} · 最低 ${t.min} · 最高 ${t.max}`;
+  document.getElementById('humMeta').textContent =
+    h.avg == null ? '--' : `均 ${h.avg.toFixed(1)} · 最低 ${h.min} · 最高 ${h.max}`;
+  document.getElementById('completeness').innerHTML = `${s.completeness ?? '--'}<small>%</small>`;
+  document.getElementById('countMeta').textContent =
+    `${s.count ?? 0} 个数据点 · 报警 ${s.alarm_count ?? 0} 次 · 预警 ${s.warn_count ?? 0} 次`;
+
+  const dot = document.getElementById('onlineDot');
+  const text = document.getElementById('onlineText');
+  if (s.online) {
+    dot.className = 'dot on';
+    text.textContent = '设备在线';
+  } else {
+    dot.className = 'dot off';
+    text.textContent = s.last_seen ? `离线 · 最后 ${fmtFull(s.last_seen)}` : '等待设备上报';
+  }
+  document.getElementById('footDevice').textContent = `设备：${s.device || 'uno-01'}`;
+}
+
+function renderAlerts(alerts) {
+  const wrap = document.getElementById('alertsWrap');
+  if (!alerts || alerts.length === 0) {
+    wrap.innerHTML = '<div class="empty">暂无报警</div>';
+    return;
+  }
+  const rows = alerts.map(a => {
+    const metric = a.metric === 'humidity' ? '湿度' : a.metric === 'temperature' ? '温度' : '状态';
+    const notified = a.notified ? '已发送' : '未发送';
+    const acked = a.acked ? '已确认' : '未确认';
+    return `<tr>
+      <td>${fmtFull(a.ts)}</td>
+      <td>${metric}</td>
+      <td>${Number(a.value).toFixed(1)}</td>
+      <td>${notified}</td>
+      <td>${acked}</td>
+    </tr>`;
+  }).join('');
+  wrap.innerHTML = `<table>
+    <thead><tr><th>时间</th><th>触发项</th><th>数值</th><th>邮件</th><th>确认</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+async function refresh() {
+  try {
+    const [rd, st, al] = await Promise.all([
+      getJSON(`${API}/readings?hours=${hours}`),
+      getJSON(`${API}/stats?hours=${hours}`),
+      getJSON(`${API}/alerts?limit=20`),
+    ]);
+    renderReadings(rd.points || []);
+    renderStats(st);
+    renderAlerts(al.alerts || []);
+  } catch (e) {
+    console.error(e);
+    document.getElementById('onlineText').textContent = '接口异常';
+    document.getElementById('onlineDot').className = 'dot off';
+  }
+}
+
+document.querySelectorAll('.ranges button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.ranges button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    hours = Number(btn.dataset.h);
+    document.getElementById('exportBtn').href = `api/v1/export.csv?hours=${hours}`;
+    refresh();
+  });
+});
+
+initChart();
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
